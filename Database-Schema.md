@@ -13,14 +13,14 @@ One table auto-created in VAST DataBase on first invocation, in the same schema 
 | `s3_key` | STRING | Source S3 object key |
 | `s3_bucket` | STRING | Source S3 bucket |
 | `asset_id` | STRING | Derived asset identifier (MD5 of s3_key, 16 chars) |
-| `thumbnail_s3_key` | STRING | S3 key for generated thumbnail |
-| `proxy_s3_key` | STRING | S3 key for generated proxy |
+| `thumbnail_s3_key` | STRING | S3 key for generated thumbnail (`.proxies/` prefix) |
+| `proxy_s3_key` | STRING | S3 key for generated proxy (`.proxies/` prefix) |
 | `thumbnail_size_bytes` | INT64 | Thumbnail file size |
 | `proxy_size_bytes` | INT64 | Proxy file size |
 | `source_size_bytes` | INT64 | Original source file size |
-| `source_colorspace` | STRING | Detected source color space (e.g., ACEScg, scene_linear) |
+| `source_colorspace` | STRING | Detected source color space (e.g., linear, sRGB) |
 | `thumb_colorspace` | STRING | Target: sRGB |
-| `proxy_colorspace` | STRING | Target: Rec.709 |
+| `proxy_colorspace` | STRING | Target: Rec709 |
 | `thumb_resolution` | STRING | "256x256" |
 | `proxy_resolution` | STRING | "1920x1080" |
 | `processing_time_seconds` | FLOAT64 | Total processing time |
@@ -63,6 +63,18 @@ with session.transaction() as tx:
     print(reader.read_all())
 ```
 
+### Generate presigned URL for SpaceHarbor (Fastify backend)
+
+```python
+# After querying proxy_s3_key from VastDB:
+proxy_key = "renders/shot_010/.proxies/beauty.0001_proxy.mp4"
+presigned_url = s3_client.generate_presigned_url(
+    "get_object",
+    Params={"Bucket": "sergio-spaceharbor", "Key": proxy_key},
+    ExpiresIn=3600,
+)
+```
+
 ### JOIN proxy with exr-inspector metadata
 
 ```python
@@ -87,14 +99,4 @@ with session.transaction() as tx:
 
 ## Auto-Provisioning
 
-Table is created on first `init()` call using get-or-create pattern:
-
-```python
-def ensure_database_tables(session):
-    with session.transaction() as tx:
-        bucket = tx.bucket(VAST_DB_BUCKET)
-        schema = _get_or_create_schema(bucket, VAST_DB_SCHEMA)
-        _get_or_create_table(schema, "proxy_outputs", PROXY_OUTPUTS_SCHEMA)
-```
-
-Safe to call from multiple pods concurrently. Only creates `proxy_outputs` -- does not touch exr-inspector's tables.
+Table is created on first `init()` call using get-or-create pattern. Safe to call from multiple pods concurrently. Only creates `proxy_outputs` -- does not touch exr-inspector's tables.

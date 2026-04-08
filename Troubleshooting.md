@@ -22,6 +22,9 @@ docker pull docker.selab.vastdata.com:5000/vast-builder:latest
 Disk full. Check with `df -h /`. Docker needs ~3-4GB free for the build.
 **Fix:** `docker system prune -f` or free disk space.
 
+### "handler file not found" validation error
+Running `vastde functions build` from wrong directory. **Fix:** Run from the project root (where `Dockerfile.fix` and `functions/` are), not from inside `functions/oiio_proxy_generator/`.
+
 ## Deployment Issues
 
 ### RevisionMissing
@@ -30,28 +33,31 @@ Container fails to start on K8s.
 - **Cached old image** -- use unique version tags, not `:latest`
 - **Local revision** -- uncheck "Make local revision" in VMS UI
 
-### Pipeline 500 on create
-Bug in vastde pipeline API. **Fix:** Create pipeline via VMS UI instead.
+### Pipeline shows "InProgress" indefinitely
+K8s is pulling the image. Wait 1-2 minutes. If it persists, check that the image tag matches what was pushed to the registry.
 
-### 401 Unauthorized on `vastde functions create`
+### 401 Unauthorized on vastde commands
 Session expired. **Fix:** Re-run `vastde config init` with credentials.
+
+### Old code still running after update
+K8s caches images by tag. **Fix:** Always use a new version tag (v2.0.1, v2.0.2, etc.) for each build. Never reuse tags.
 
 ## Runtime Issues
 
 ### "oiiotool not found in PATH"
-Aptfile packages not installed during build. **Verify:** Check build log for `libopenimageio-dev` installation.
+Dockerfile.fix `PATH` doesn't include `/layers/apt-buildpack/apt/usr/bin`. Verify Dockerfile.fix contains:
+```
+ENV PATH="/layers/apt-buildpack/apt/usr/bin:/layers/paketo-buildpacks_cpython/cpython/bin:${PATH}"
+```
 
 ### "ffmpeg not found in PATH"
-Aptfile missing `ffmpeg` entry. **Verify:** `Aptfile` contains `ffmpeg`.
+Same as above. Both oiiotool and ffmpeg are installed to `/layers/apt-buildpack/apt/usr/bin`.
 
-### OCIO transform fails with "config not found"
-OCIO config path doesn't exist in container. **Fix:** Set `OCIO_CONFIG_PATH` env var, or verify ACES 1.3 package is installed (`/usr/share/color/opencolorio/aces_1.3/config.ocio`).
+### "oiiotool colorconvert failed: Could not construct the color transform"
+The colorspace name is not recognized by oiiotool's built-in color management. Valid built-in names: `linear`, `sRGB`, `Rec709` (no dot, no space). If you need ACES names (ACEScg, ARRI LogC), set `OCIO_CONFIG_PATH` to a valid OCIO config file.
 
-### "NFS path not accessible -- falling back to S3"
-Expected behavior when NFS mount is unavailable. The function automatically falls back to S3 download/upload. Check:
-- NFS mount point exists on the pod
-- `NFS_MOUNT_PATH` matches the actual mount point
-- NFS export is accessible from the Kubernetes node
+### "OpenColorIO::v1::Exception" crash
+The `OCIO` environment variable is set to a non-existent config file. oiiotool reads this env var directly and crashes. **Fix:** Ensure Dockerfile.fix does NOT set `ENV OCIO=...`. The v2.0.0 Dockerfile.fix has this removed.
 
 ### VastDB "connection refused"
 - Check `VAST_DB_ENDPOINT` is reachable from the pod
@@ -69,12 +75,14 @@ Key log markers to search for:
 
 | Marker | Meaning |
 |--------|---------|
-| `INITIALIZING OIIO-PROXY-GENERATOR` | Container started, init() running |
-| `I/O mode: NFS` | Using direct NFS access |
-| `I/O mode: S3` | Using S3 download/upload |
-| `falling back to S3` | NFS unavailable, automatic fallback |
+| `INITIALIZING OIIO-PROXY-GENERATOR 2.0.0` | Container started, init() running |
+| `Color mode: oiiotool built-in` | Using built-in transforms (no OCIO config) |
+| `OCIO mode: config=...` | Using OCIO config file |
+| `Downloaded ... bytes` | S3 GET succeeded |
 | `Thumbnail generated` | Step 1 complete |
 | `Proxy generated` | Step 2 complete |
-| `PROXY GENERATION RESULTS` | Processing complete, summary follows |
+| `Uploading s3://...` | S3 PUT with ContentType and tags |
+| `PROXY GENERATION COMPLETE` | Full processing succeeded |
 | `Persisted proxy_outputs` | VastDB write successful |
 | `Published proxy.generated` | Kafka event sent |
+| `Processing failed` | Error in oiiotool/ffmpeg/color transform |

@@ -26,6 +26,7 @@ vastde functions list
 ## Step 2: Build the Function Image
 
 ```bash
+# Run from the project root directory
 vastde functions build oiio-proxy-generator \
   --target functions/oiio_proxy_generator \
   --pull-policy never
@@ -33,73 +34,64 @@ vastde functions build oiio-proxy-generator \
 
 ## Step 3: Apply Dockerfile.fix
 
-CNB buildpack images require an additional layer for library paths:
+CNB buildpack images require an additional layer to set `LD_LIBRARY_PATH` and `PATH` for apt-installed binaries (oiiotool, ffmpeg):
 
 ```bash
 docker build --platform linux/amd64 --no-cache \
-  -t $REGISTRY_HOST/oiio-proxy-generator:v1.2.0 \
+  -t $REGISTRY_HOST/oiio-proxy-generator:v2.0.0 \
   -f Dockerfile.fix .
 ```
 
 ## Step 4: Push to Container Registry
 
+Always use unique version tags (not `:latest`) to avoid K8s image caching issues:
+
 ```bash
-docker push $REGISTRY_HOST/oiio-proxy-generator:v1.2.0
+docker push $REGISTRY_HOST/oiio-proxy-generator:v2.0.0
 ```
 
-## Step 5: Create the Function
+## Step 5: Create or Update the Function
 
 ```bash
+# First time
 vastde functions create \
   --name oiio-proxy-generator \
-  --description "Proxy and thumbnail generation from EXR/DPX with OCIO color transforms" \
+  --description "Proxy and thumbnail generation from EXR/DPX" \
   --container-registry selab-docker \
   --artifact-source oiio-proxy-generator \
-  --image-tag v1.2.0
+  --image-tag v2.0.0
+
+# Subsequent updates
+vastde functions update oiio-proxy-generator --image-tag v2.0.0
 ```
 
-## Step 6: Create Element Trigger
+## Step 6: Configure Pipeline (VMS UI)
 
-Can share a trigger with exr-inspector for parallel execution:
+The function can share a pipeline with exr-inspector for parallel execution.
 
-```bash
-vastde triggers create \
-  --type Element \
-  --name exr-dpx-trigger \
-  --description "Watch for new EXR/DPX files" \
-  --source-bucket $SOURCE_BUCKET \
-  --events "ObjectCreated:*" \
-  --name-suffix ".exr"
-```
-
-## Step 7: Create Pipeline (VMS UI)
-
-1. **Manage Elements** -> **Pipelines** -> **Create New Pipeline**
-2. **Name:** `oiio-proxy-pipeline`
-3. **Add environment variables:**
+1. **Manage Elements** -> **Pipelines** -> Edit existing or create new
+2. **Add environment variables:**
 
    | Variable | Value |
    |----------|-------|
-   | `NFS_MOUNT_PATH` | `/vast-nfs` (or your mount point) |
    | `S3_ENDPOINT` | `http://$DATA_VIP` |
-   | `S3_ACCESS_KEY` | `$ACCESS_KEY` |
-   | `S3_SECRET_KEY` | `$SECRET_KEY` |
+   | `S3_ACCESS_KEY` | your access key |
+   | `S3_SECRET_KEY` | your secret key |
    | `VAST_DB_BUCKET` | `sergio-db` |
    | `VAST_DB_SCHEMA` | `exr_metadata_2` |
 
-4. **Add function deployment:** Select `oiio-proxy-generator`
-5. **Link trigger:** Connect `exr-dpx-trigger`
-6. **Set delivery:** `unordered`
-7. **Deploy** the pipeline
+3. **Link trigger:** Use an element trigger with `.exr` suffix filter
+4. **Set delivery:** `unordered`
+5. **Deploy** the pipeline
 
-## Step 8: Verify
+## Step 7: Deploy and Verify
 
 ```bash
-vastde functions get oiio-proxy-generator -o json
-vastde pipelines list
+vastde pipelines deploy $PIPELINE_NAME
+vastde pipelines get $PIPELINE_NAME    # Status should be "Ready"
 ```
 
-## Step 9: Test
+## Step 8: Test
 
 Upload a test EXR file:
 
@@ -111,24 +103,29 @@ aws s3 cp sample.exr s3://$SOURCE_BUCKET/ \
 Check logs:
 
 ```bash
-vastde logs get oiio-proxy-pipeline --since 5m
+vastde logs get $PIPELINE_NAME --since 5m
+```
+
+Verify outputs exist:
+
+```bash
+aws s3 ls s3://$SOURCE_BUCKET/.proxies/ \
+  --endpoint-url http://$DATA_VIP
 ```
 
 ## Updating the Function
 
 ```bash
-# Rebuild
+# 1. Rebuild from project root
 vastde functions build oiio-proxy-generator \
   --target functions/oiio_proxy_generator --pull-policy never
 
-# Apply fix + push with new tag
+# 2. Apply Dockerfile.fix with NEW version tag
 docker build --platform linux/amd64 --no-cache \
-  -t $REGISTRY_HOST/oiio-proxy-generator:v1.3.0 -f Dockerfile.fix .
-docker push $REGISTRY_HOST/oiio-proxy-generator:v1.3.0
+  -t $REGISTRY_HOST/oiio-proxy-generator:v2.1.0 -f Dockerfile.fix .
+docker push $REGISTRY_HOST/oiio-proxy-generator:v2.1.0
 
-# Update function
-vastde functions update oiio-proxy-generator --image-tag v1.3.0
-
-# Redeploy pipeline
-vastde pipelines deploy oiio-proxy-pipeline
+# 3. Update function and redeploy
+vastde functions update oiio-proxy-generator --image-tag v2.1.0
+vastde pipelines deploy $PIPELINE_NAME
 ```
